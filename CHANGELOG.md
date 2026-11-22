@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.0.2 — 2026-11-23
+
+- Keep the "Delete session…" item on **every** session row: `resolve` returns it
+  unconditionally, so a row can no longer silently lack the entry; the reason a
+  delete is not allowed is shown inside the dialog instead.
+- The dialog now distinguishes three main-view states (open / closed / unknown)
+  and says which one applies, instead of guessing when the Client cannot answer.
+- Confirming re-reads the main-view state, so switching to the session while the
+  dialog is open cannot delete it by accident.
+- Host: a second delete of an already removed directory now reports
+  `deleted: false, reason: "missing"` instead of claiming another removal.
+- Offline host test asserts the 400 / 409 / missing outcomes, not just prints.
+
 ## 1.0.1 — 2026-11-22
 
 - Add this changelog and ship it in the published package.

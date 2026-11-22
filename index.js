@@ -155,6 +155,17 @@ async function deleteSession(ctx, sessionId) {
     throw new RequestError(409, 'session/unexpected-layout', `Session directory is not inside a project directory: ${directory}`)
   }
 
+  // A second click after a successful delete must not claim another removal.
+  const present = await fs.stat(directory).then(() => true, (caught) => {
+    if (caught?.code === 'ENOENT') return false
+    throw caught
+  })
+  if (!present) {
+    await ctx.workspaceRegistry.unarchiveSession(sessionId)
+    await ctx.workspaceRegistry.unpinSession(sessionId)
+    return { deleted: false, reason: 'missing', sessionId, path: directory, live }
+  }
+
   const bytes = await directorySize(directory)
   await removeDirectory(directory)
 

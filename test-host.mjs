@@ -62,4 +62,11 @@ const busy = await post({ sessionId })
 console.log('busy:', busy.status, busy.payload.code)
 console.log('dir kept:', Boolean(await fs.stat(sessionDir).catch(() => null)))
 
+if (again.payload.data?.deleted !== false || again.payload.data?.reason !== 'missing') {
+  throw new Error('second delete must report missing instead of deleted')
+}
+if (escaped.status !== 400) throw new Error('invalid id must answer 400')
+if (busy.status !== 409) throw new Error('running activity must answer 409')
+console.log('assertions: ok')
+
 await fs.rm(root, { recursive: true, force: true })

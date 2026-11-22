@@ -27,6 +27,7 @@ window.__ModuleLoader__.load({
         busy: 'This session still has running work. Stop it first, then delete.',
         locked: 'Another program is holding this session’s files. Try again, or restart DSH.',
         current: 'This session is open in this window. Switch to another session before deleting it.',
+        unknown: 'DSH could not tell whether this session is open in the main view. If it is, switch to another session first.',
       },
       zh: {
         menu: '删除会话…',
@@ -40,6 +41,7 @@ window.__ModuleLoader__.load({
         busy: '这个会话还有正在运行的工作，先停止再删除。',
         locked: '有其他程序占用着这个会话的文件，请稍后重试，或重启 DSH。',
         current: '这个会话正在当前窗口打开，请先切换到别的会话再删除。',
+        unknown: '暂时无法确认这个会话是否正在当前窗口打开；如果它正开着，请先切换到别的会话。',
       },
     }
 
@@ -124,7 +126,9 @@ window.__ModuleLoader__.load({
     /** One request's dialog: busy and error state die with it. */
     function DeleteForm({ request }) {
       const [busy, setBusy] = React.useState(false)
-      const [error, setError] = React.useState(request.blocked === true ? t('current') : null)
+      const [error, setError] = React.useState(
+        request.view === 'open' ? t('current') : request.view === 'unknown' ? t('unknown') : null,
+      )
 
       const close = () => {
         if (busy) return
@@ -133,7 +137,7 @@ window.__ModuleLoader__.load({
 
       const confirm = () => {
         // The window may have navigated to this Session while the dialog was open.
-        if (shownInMainView(request.sessionId)) {
+        if (viewStateOf(request.sessionId) === 'open') {
           setError(t('current'))
           return
         }
@@ -176,7 +180,7 @@ window.__ModuleLoader__.load({
             React.Fragment,
             null,
             h(Button, { variant: 'outline', disabled: busy, onClick: close }, t('cancel')),
-            h(Button, { variant: 'outline', className: 'dssd-danger', disabled: busy || request.blocked === true, onClick: confirm }, busy ? t('deleting') : t('confirm')),
+            h(Button, { variant: 'outline', className: 'dssd-danger', disabled: busy || request.view === 'open', onClick: confirm }, busy ? t('deleting') : t('confirm')),
           ),
         },
         error !== null ? h('div', { className: 'dssd-error', role: 'alert' }, error) : null,
@@ -204,12 +208,18 @@ window.__ModuleLoader__.load({
     }
 
     /**
-     * True while the main conversation view holds this Session open.
+     * Whether the main conversation view holds this Session open.
+     * `unknown` when the Client cannot answer, so the dialog can say that out
+     * loud instead of silently allowing a delete of the open conversation.
      * @param sessionId - the Session in question.
+     * @returns 'open' | 'closed' | 'unknown'.
      */
-    function shownInMainView(sessionId) {
-      const snapshot = retainInfoOf(sessionId)?.getSnapshot?.()
-      return Boolean(snapshot) && (snapshot.retainedBy?.mainView ?? 0) > 0
+    function viewStateOf(sessionId) {
+      const info = retainInfoOf(sessionId)
+      if (info === undefined || info === null || typeof info.getSnapshot !== 'function') return 'unknown'
+      const snapshot = info.getSnapshot()
+      if (!snapshot) return 'unknown'
+      return (snapshot.retainedBy?.mainView ?? 0) > 0 ? 'open' : 'closed'
     }
 
     /** Register the native Session menu item and the confirmation dialog. */
@@ -244,7 +254,7 @@ window.__ModuleLoader__.load({
               setPending({
                 sessionId: target.sessionId,
                 displayTitle: target.displayTitle,
-                blocked: shownInMainView(target.sessionId),
+                view: viewStateOf(target.sessionId),
               })
             },
           }],
