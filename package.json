@@ -1,6 +1,6 @@
 {
   "name": "@local/dsh-session-delete",
-  "version": "1.0.2",
+  "version": "1.0.6",
   "private": true,
   "description": "Delete a stored Session permanently instead of only archiving it.",
   "license": "MIT",

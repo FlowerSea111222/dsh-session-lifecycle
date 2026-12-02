@@ -10,10 +10,10 @@
 import { promises as fs } from 'node:fs'
 import path from 'node:path'
 
-export const inject = ['connection', 'sessionPersistence', 'workspaceRegistry']
+export const inject = ['connection', 'webServer', 'sessionPersistence', 'workspaceRegistry']
 
 /** Route prefix owned by this plugin; the Client half posts here. */
-const API_PREFIX = '/api/dsh-session-delete'
+const API_PREFIX = '/dsh-session-delete/api'
 
 /** Session ids are escaped to one path segment; reject anything else up front. */
 const SESSION_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,200}$/
@@ -31,19 +31,39 @@ class RequestError extends Error {
 }
 
 /**
- * Build one JSON response.
+ * Write one JSON response on a native Node response.
+ * @param res - the ServerResponse to write.
  * @param status - HTTP status.
  * @param payload - serializable body.
- * @returns the fetch handler response.
  */
-function jsonResponse(status, payload) {
-  return new Response(JSON.stringify(payload), {
-    status,
-    headers: {
-      'content-type': 'application/json; charset=utf-8',
-      'cache-control': 'no-store',
-    },
+function sendJson(res, status, payload) {
+  res.writeHead(status, {
+    'content-type': 'application/json; charset=utf-8',
+    'cache-control': 'no-store',
   })
+  res.end(JSON.stringify(payload))
+}
+
+/**
+ * Read a small JSON request body (the delete request carries one id).
+ * @param req - the incoming request.
+ * @returns the parsed object, or an empty object when absent or malformed.
+ */
+async function readJsonBody(req) {
+  const chunks = []
+  let size = 0
+  for await (const chunk of req) {
+    size += chunk.length
+    if (size > 4096) break
+    chunks.push(chunk)
+  }
+  if (chunks.length === 0) return {}
+  try {
+    const parsed = JSON.parse(Buffer.concat(chunks).toString('utf8'))
+    return parsed !== null && typeof parsed === 'object' ? parsed : {}
+  } catch {
+    return {}
+  }
 }
 
 /**
@@ -79,27 +99,41 @@ async function directorySize(dir) {
 }
 
 /**
- * Remove one Session directory, retrying a transient Windows sharing violation.
- * @param dir - the directory to remove.
+ * Windows reports a directory that a scanner or indexer still holds with one of
+ * these codes; the hold clears on its own, so a bounded backoff fits better than
+ * failing the click. Sharing violations surface as EBUSY/EPERM, and a file that
+ * lost a race as ENOTEMPTY.
  */
-async function removeDirectory(dir) {
-  // The log is opened with delete sharing, so a removal normally succeeds even
-  // while the Host holds the file. A scanner or an indexer can still hold the
-  // directory for a moment, and that clears on its own.
+const RETRYABLE_REMOVE_CODES = new Set(['EBUSY', 'EPERM', 'EACCES', 'ENOTEMPTY'])
+
+/** Delay before each retry: 50+100+200+400+800 ms, about 1.5 s in total. */
+export const REMOVE_RETRY_DELAYS_MS = [50, 100, 200, 400, 800]
+
+/**
+ * Remove one Session directory, retrying a transient Windows sharing violation.
+ * `rm` and `sleep` are seams for the offline test, which drives the retry path
+ * without a real lock; production callers pass nothing.
+ * @param dir - the directory to remove.
+ * @param options - optional test seams.
+ * @returns how many attempts the removal took.
+ */
+export async function removeDirectory(dir, options = {}) {
+  const remove = options.rm ?? (() => fs.rm(dir, { recursive: true, force: true }))
+  const sleep = options.sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)))
+  const delays = options.delays ?? REMOVE_RETRY_DELAYS_MS
   for (let attempt = 0; ; attempt += 1) {
     try {
-      await fs.rm(dir, { recursive: true, force: true })
-      return
+      await remove()
+      return { attempts: attempt + 1 }
     } catch (caught) {
       const code = caught?.code
-      const transient = code === 'EBUSY' || code === 'EPERM' || code === 'ENOTEMPTY'
-      if (!transient || attempt >= 2) {
-        if (transient) {
-          throw new RequestError(409, 'session/locked', `Another program is holding this Session directory: ${dir}`)
-        }
-        throw caught
+      // force:true normally swallows this; an injected or older rm may still report it.
+      if (code === 'ENOENT') return { attempts: attempt + 1 }
+      if (!RETRYABLE_REMOVE_CODES.has(code)) throw caught
+      if (attempt >= delays.length) {
+        throw new RequestError(409, 'session/locked', `Another program is holding this Session directory: ${dir}`)
       }
-      await new Promise((resolve) => setTimeout(resolve, 120))
+      await sleep(delays[attempt])
     }
   }
 }
@@ -177,43 +211,57 @@ async function deleteSession(ctx, sessionId) {
 
 /**
  * Register the deletion route for the Client half.
+ *
+ * The current Host composes HTTP routes through the `webServer` service and
+ * gates them through the `connection` service; the older
+ * `ctx.connection.fetch.register(route)` surface this plugin was written
+ * against no longer exists, which is why the route used to be absent and every
+ * delete failed. Registration is deferred into `ctx.inject` so it runs only
+ * once both services are present, exactly like the other first-party routes.
  * @param ctx - Host context.
  */
 export function apply(ctx) {
-  const route = {
-    path: `${API_PREFIX}/delete`,
-    methods: ['POST'],
-    requestBody: 'buffered',
-    fetch: async (request) => {
-      let body
-      try {
-        body = await request.json()
-      } catch {
-        return jsonResponse(400, { ok: false, code: 'request/invalid-json', error: 'Request body must be JSON' })
-      }
-      try {
-        return jsonResponse(200, { ok: true, data: await deleteSession(ctx, body?.sessionId) })
-      } catch (caught) {
-        const status = caught instanceof RequestError ? caught.statusCode : 500
-        return jsonResponse(status, {
-          ok: false,
-          ...(caught instanceof RequestError ? { code: caught.code } : {}),
-          error: caught instanceof Error ? caught.message : String(caught),
-        })
-      }
-    },
+  const routePath = `${API_PREFIX}/delete`
+
+  let connection = ctx.get('connection')
+
+  const handler = async (req, res) => {
+    const rejection = connection?.requestRejection?.(req)
+    if (rejection !== undefined) {
+      res.writeHead(rejection)
+      res.end(rejection === 401 ? 'unauthorized' : 'forbidden')
+      return
+    }
+    if (req.method !== 'POST') {
+      res.writeHead(405, { allow: 'POST', 'content-type': 'text/plain; charset=utf-8' })
+      res.end('POST only')
+      return
+    }
+    const body = await readJsonBody(req)
+    try {
+      sendJson(res, 200, { ok: true, data: await deleteSession(ctx, body?.sessionId) })
+    } catch (caught) {
+      const status = caught instanceof RequestError ? caught.statusCode : 500
+      sendJson(res, status, {
+        ok: false,
+        ...(caught instanceof RequestError ? { code: caught.code } : {}),
+        error: caught instanceof Error ? caught.message : String(caught),
+      })
+    }
   }
 
-  ctx.effect(() => {
-    const dispose = ctx.connection.fetch.register(route)
-    return () => {
-      try {
-        dispose()
-      } catch {
-        // A disposed connection already released the route.
-      }
+  ctx.inject(['webServer', 'connection'], (sub) => {
+    const webServer = sub.get('webServer')
+    const injectedConnection = sub.get('connection')
+    if (injectedConnection !== undefined) connection = injectedConnection
+    if (webServer === undefined || typeof webServer.register !== 'function') return
+    try {
+      ctx.effect(
+        () => webServer.register({ kind: 'prefix', path: routePath, handler }),
+        'session-delete: delete route',
+      )
+    } catch {
+      // Route registration is best-effort; a duplicate path throws and is ignored.
     }
-  }, 'session-delete: delete route')
-
-  ctx.logger?.debug?.('session-delete: route ready at %s', route.path)
+  })
 }

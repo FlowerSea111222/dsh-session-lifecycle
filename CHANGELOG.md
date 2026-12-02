@@ -1,5 +1,58 @@
 # Changelog
 
+## 1.0.6 — 2026-12-02
+
+- Client: the session row now disappears the moment a delete succeeds. On
+  framework 0.2.2-rc.5 the Host can keep a just-deleted session in its live
+  registry until the next restart, so `sessions.refresh()` merged it straight
+  back in and the row looked unchanged ("no reaction"). The success handler now
+  calls `sessions.handleSessionRemoved(sessionId)`, which records a `remove`
+  mutation and drops the row immediately, falling back to `refresh()` only when
+  that method is unavailable.
+- Host: remove the temporary debug-log probe from `apply()`.
+
+## 1.0.5 — 2026-12-02
+
+- Host: fix deletes still failing after 1.0.4. Real root cause: the API gateway
+  claims the whole `/api` HTTP namespace via `connection.rpc.intercept('/api', …)`,
+  so a plain HTTP route mounted at `/api/dsh-session-delete/delete` was consumed
+  by the RPC dispatcher and never reached `webServer`. The route now mounts
+  outside `/api` at `POST /dsh-session-delete/api/delete` and registers with
+  `kind: 'prefix'` (matching the working first-party routes, which also avoid
+  the `/api` prefix). Client `DELETE_URL` updated to match.
+- Offline test unchanged in behaviour; all cases still pass with the new path.
+
+## 1.0.4 — 2026-12-02
+
+- Host: fix the route never being registered on framework 0.2.2-rc.5, which made
+  every delete fail. The plugin was written against the removed
+  `ctx.connection.fetch.register(route)` surface; `apply()` threw there, so the
+  Host half had no delete route at all. The route is now registered the way the
+  current Host composes HTTP routes: `ctx.inject(['webServer', 'connection'], …)`
+  plus `webServer.register({ kind: 'exact', path, handler })`, with the `connection`
+  service's `requestRejection(req)` gating each request and a native
+  `(req, res)` handler answering `POST /api/dsh-session-delete/delete`.
+- Offline test updated to drive the native `(req, res)` handler through a
+  `webServer.register` mock and the injected `connection.requestRejection` seam;
+  all cases (200 / missing / 400 invalid id / 409 busy / retry / 409 locked) plus
+  the client zh-en message table still pass.
+
+## 1.0.3 — 2026-11-23
+
+- Host: `fs.rm` now retries a transient Windows sharing violation (EBUSY / EPERM /
+  EACCES / ENOTEMPTY) with 50/100/200/400/800 ms backoff, instead of giving up
+  after ~240 ms; an exhausted retry still answers 409 `session/locked`, so a
+  scanner holding the directory and a running session stay distinguishable.
+- Client: every Host error code now has its own zh/en line — `session/busy`
+  (stop the running work), `session/locked` (another program holds the files),
+  `session/invalid-id`, `session/unexpected-layout`, `request/invalid-json`, and
+  `network/offline` — instead of a generic "delete failed".
+- Offline test now drives the retry path with an injected `rm` for every
+  retryable code (EBUSY / EPERM / EACCES / ENOTEMPTY): each transient hold clears
+  on the third attempt, a persistent lock consumes the full budget and yields
+  `session/locked`, a non-transient error is not retried, and the client
+  dictionaries are checked for both languages.
+
 ## 1.0.2 — 2026-11-23
 
 - Keep the "Delete session…" item on **every** session row: `resolve` returns it

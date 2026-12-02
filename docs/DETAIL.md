@@ -13,7 +13,7 @@ The menu contribution is never filtered: `resolve` returns the item unconditiona
 | Session is open in this window's main view | Reason shown, "Delete permanently" disabled |
 | Session still has running work (agent, subagent, job, schedule) | Clicking delete explains it must be stopped first |
 | Current view cannot be determined | Dialog says so instead of guessing |
-| Files held by another program | Retried three times, then asks to retry later or restart DSH |
+| Files held by another program | Retried five times with growing delays (50–800 ms), then asks to retry later or restart DSH |
 | Directory already gone | Reports "not deleted (missing)" rather than claiming a second delete |
 
 Confirming re-reads the main-view state, so switching to the session while the dialog is open cannot delete it by accident.

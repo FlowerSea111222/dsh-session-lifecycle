@@ -10,7 +10,7 @@ window.__ModuleLoader__.load({
     const { Button, IconTrashOutlineRegular, Modal } = primitives
     const h = React.createElement
 
-    const DELETE_URL = '/api/dsh-session-delete/delete'
+    const DELETE_URL = '/dsh-session-delete/api/delete'
     const STYLE_ID = 'dssd-styles'
     const ICON_KEY = 'session.delete'
 
@@ -26,6 +26,10 @@ window.__ModuleLoader__.load({
         failed: (vars) => `Delete failed: ${vars.error}`,
         busy: 'This session still has running work. Stop it first, then delete.',
         locked: 'Another program is holding this session’s files. Try again, or restart DSH.',
+        invalid: 'This session id is not valid, so nothing was deleted.',
+        layout: 'This session’s files are not laid out the way the plugin expects, so nothing was deleted.',
+        request: 'DSH could not read the delete request. Refresh the page and try again.',
+        offline: 'DSH could not be reached. Check that it is still running, then try again.',
         current: 'This session is open in this window. Switch to another session before deleting it.',
         unknown: 'DSH could not tell whether this session is open in the main view. If it is, switch to another session first.',
       },
@@ -40,9 +44,27 @@ window.__ModuleLoader__.load({
         failed: (vars) => `删除失败：${vars.error}`,
         busy: '这个会话还有正在运行的工作，先停止再删除。',
         locked: '有其他程序占用着这个会话的文件，请稍后重试，或重启 DSH。',
+        invalid: '会话标识无效，未删除任何内容。请刷新会话列表后重试。',
+        layout: '会话目录结构不符合预期，已中止删除。请确认 DSH 与插件版本后再试。',
+        request: 'DSH 未能读取这次删除请求，请刷新页面后重试。',
+        offline: '无法连接 DSH，请确认它仍在运行后重试。',
         current: '这个会话正在当前窗口打开，请先切换到别的会话再删除。',
         unknown: '暂时无法确认这个会话是否正在当前窗口打开；如果它正开着，请先切换到别的会话。',
       },
+    }
+
+    /**
+     * Host error codes mapped to the message that explains them. Busy and locked
+     * are different failures: the first needs the running work stopped, the
+     * second only needs a moment.
+     */
+    const ERROR_MESSAGE_KEYS = {
+      'session/busy': 'busy',
+      'session/locked': 'locked',
+      'session/invalid-id': 'invalid',
+      'session/unexpected-layout': 'layout',
+      'request/invalid-json': 'request',
+      'network/offline': 'offline',
     }
 
     /** Pick the dictionary from the document language. */
@@ -89,19 +111,25 @@ window.__ModuleLoader__.load({
       style.textContent = [
         '.dssd-danger:not(:disabled){color:var(--dsw-alias-state-error-primary,#ef7272)}',
         '.dssd-status,.dssd-error{font-size:inherit;margin-top:8px;line-height:1.6}',
-        '.dssd-status{color:var(--dsw-alias-label-tertiary,#a0a0a0)}',
-        '.dssd-error{color:var(--dsw-alias-state-error-primary,#ef7272)}',
       ].join('')
       document.head.appendChild(style)
     }
 
     /** Ask the Host to erase the Session directory. */
     async function requestDelete(sessionId) {
-      const response = await fetch(new URL(DELETE_URL, document.baseURI), {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ sessionId }),
-      })
+      let response
+      try {
+        response = await fetch(new URL(DELETE_URL, document.baseURI), {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ sessionId }),
+        })
+      } catch (cause) {
+        // A stopped Host or a dropped connection is not a deletion failure.
+        const error = new Error(cause instanceof Error ? cause.message : String(cause))
+        error.code = 'network/offline'
+        throw error
+      }
       let payload = null
       try {
         payload = await response.json()
@@ -146,22 +174,28 @@ window.__ModuleLoader__.load({
         requestDelete(request.sessionId).then(() => {
           setBusy(false)
           setPending(null)
-          // The row is gone from disk already, so a refresh failure is not a failure.
+          // The session directory is already gone on disk. Tell the session list to
+          // drop this row immediately — a plain refresh() merges against the Host
+          // list and may re-add a session the Host still holds as live, so prefer
+          // the explicit "removed" mutation and only fall back to refresh().
           try {
             const sessions = hostCtx === null ? undefined : hostCtx.get('sessions')
-            if (sessions !== undefined && typeof sessions.refresh === 'function') sessions.refresh()
+            if (sessions !== undefined) {
+              if (typeof sessions.handleSessionRemoved === 'function') {
+                sessions.handleSessionRemoved(request.sessionId)
+              } else if (typeof sessions.refresh === 'function') {
+                sessions.refresh()
+              }
+            }
           } catch {
-            // The next list refresh reconciles the row.
+            // Non-fatal: the next list refresh reconciles the row.
           }
         }).catch((reason) => {
           setBusy(false)
           const code = reason instanceof Error ? reason.code : undefined
-          if (code === 'session/busy') {
-            setError(t('busy'))
-            return
-          }
-          if (code === 'session/locked') {
-            setError(t('locked'))
+          const key = code === undefined ? undefined : ERROR_MESSAGE_KEYS[code]
+          if (key !== undefined) {
+            setError(t(key))
             return
           }
           setError(t('failed', { error: reason instanceof Error ? reason.message : String(reason) }))
