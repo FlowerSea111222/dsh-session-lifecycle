@@ -1,5 +1,34 @@
 # Changelog
 
+## 1.1.0 — 2026-12-11
+
+Session lifecycle, not just deletion. The right-click menu on a session row now
+offers 交接并收走 / 只生成交接文档 / 永久删除.
+
+- Sweep instead of archive. Archiving only sets a flag, so the row keeps showing
+  up in lists and groupings; deleting is irreversible. A sweep renames the whole
+  session directory into a cold store: the row leaves every list exactly like a
+  delete, the bytes stay on disk exactly like an archive, and the framework does
+  not need to learn a new state.
+- Handoff document (deterministic). Before the session goes away the Host reads
+  its stored log (plain or zstd) and writes a Markdown handoff with nine
+  sections: goals, last progress, files written, files read, commands run,
+  problems hit, open todos, what NOT to do, and a ready-to-paste opening prompt
+  for the next session. Nothing is summarised by a model, so the document cannot
+  invent progress; includeCommands keeps commands out of it and maxUserAsks
+  bounds how many user messages are quoted verbatim.
+- Restore. Swept sessions are listed in Settings and can be moved back into
+  their original directory; a session that reappeared meanwhile is refused with
+  409 session/conflict instead of being overwritten.
+- Settings page. A new section under Settings holds the handoff directory, the
+  cold-store directory, the sweep-after-handoff default, the command and
+  user-ask options, the warn threshold, and two lists (recent handoffs and swept
+  sessions with a restore button). State lives in <DSH_HOME>/session-lifecycle/.
+- Host routes: GET/POST /dsh-session-delete/api/settings, GET /archive,
+  GET /handoffs, POST /delete, /handoff, /sweep, /restore.
+- Offline suite extended to cover the new routes, the zstd log path, the sweep
+  and restore round trip, directory moves across volumes, and the Client's
+  dedicated wording for every new error code.
 ## 1.0.6 — 2026-12-02
 
 - Client: the session row now disappears the moment a delete succeeds. On

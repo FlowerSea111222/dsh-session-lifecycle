@@ -1,23 +1,40 @@
-# Delete session
+# Session lifecycle
 
-![Delete item in the sidebar session menu and its confirmation dialog](preview.svg)
+![Hand-off and delete items in the session row menu](preview.svg)
 
-Every session row exposes "Delete session…" in its context menu. DSH's built-in Archive only hides a session; this bundle removes the stored session directory.
+Every session row offers hand-off-and-sweep and permanent delete in its context menu; both open the same three-way dialog.
 
-## Present on every row, reason shown in the dialog
+DSH's Archive only sets a flag, so the row still clutters groupings, and Delete cannot be undone. This bundle adds the middle option.
 
-The menu contribution is never filtered: `resolve` returns the item unconditionally, so no row can silently lack it. Whether the session may actually be deleted is decided and explained in the dialog:
+## Sweep
 
-| Situation | Dialog |
+One `rename` moves the whole session directory into a cold store:
+
+| Aspect | Result |
 | --- | --- |
-| Session is open in this window's main view | Reason shown, "Delete permanently" disabled |
-| Session still has running work (agent, subagent, job, schedule) | Clicking delete explains it must be stopped first |
-| Current view cannot be determined | Dialog says so instead of guessing |
-| Files held by another program | Retried five times with growing delays (50–800 ms), then asks to retry later or restart DSH |
-| Directory already gone | Reports "not deleted (missing)" rather than claiming a second delete |
+| List | identical to a delete, the row is gone at once |
+| Data | nothing lost, the log is kept byte for byte |
+| Restore | one click in Settings moves the directory back |
+| Framework state | no new state, no extra grouping surface |
 
-Confirming re-reads the main-view state, so switching to the session while the dialog is open cannot delete it by accident.
+## Hand-off brief
 
-## Data and safety
+Before the session goes away its stored log is turned into a Markdown brief: goals, last progress, files written, files read, commands run, problems hit, open todos, what not to do, and an opening prompt for the next session. Nothing is summarised by a model, so the brief cannot invent progress. Both plain `.jsonl` and `.jsonl.zstd` logs are read.
 
-Only the persisted session directory `<root>/--<project>--/<sessionId>/` plus its archive/pin records are removed; workspace files are untouched. Deletion cannot be undone.
+## Settings
+
+Settings -> Session lifecycle holds the hand-off and cold-store directories, the sweep default, the command and user-ask options, the long-context warning threshold, and two lists (recent briefs, swept sessions with a restore button). State lives in `<DSH_HOME>/session-lifecycle/`.
+
+## Refusals
+
+| Situation | Behaviour |
+| --- | --- |
+| Session is open in this window | reason shown, the destructive button is disabled |
+| Running work (agent, subagent, job, schedule) | asks to stop it first |
+| Files held by another program | retried at 50/100/200/400/800 ms, then asks to retry later or restart DSH |
+| Directory already gone | reports it is missing instead of claiming a delete |
+| Restore target already exists | refuses to overwrite, reports a conflict |
+
+## Data boundary
+
+Only the persisted session directory `<root>/--<project>--/<sessionId>/` and its archive/pin records are touched; workspace files are untouched. Deleting is irreversible, sweeping is not.

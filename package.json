@@ -1,6 +1,6 @@
 {
   "name": "@local/dsh-session-delete",
-  "version": "1.0.6",
+  "version": "1.1.0",
   "private": true,
   "description": "Delete a stored Session permanently instead of only archiving it.",
   "license": "MIT",
@@ -24,12 +24,14 @@
   "exports": {
     ".": "./index.js",
     "./client": "./client.js",
+    "./handoff": "./handoff.js",
     "./locale/*.json": "./locale/*.json",
     "./icon": "./icon.svg"
   },
   "files": [
     "index.js",
     "client.js",
+    "handoff.js",
     "cordis.patch.yml",
     "locale/*.json",
     "docs",

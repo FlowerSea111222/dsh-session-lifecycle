@@ -1,7 +1,7 @@
 {
   "meta": {
-    "title": "Delete Session",
-    "description": "Adds \"Delete session…\" to the sidebar Session row menu. Confirming erases that session's stored record from disk, which archiving never does. Refused while the session is still running or open in a window, and irreversible once done.",
+    "title": "Session Lifecycle",
+    "description": "Adds hand-off, sweep and delete to the Session row menu: the stored transcript is turned into a deterministic hand-off brief, then the session directory is moved into a cold store or removed. The list is clean immediately and a swept session can be restored.",
     "detail": "docs/DETAIL.md"
   }
 }
