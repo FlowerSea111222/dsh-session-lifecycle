@@ -17,7 +17,7 @@ One `rename` moves the whole session directory into a cold store:
 | Restore | one click in Settings moves the directory back |
 | Framework state | no new state, no extra grouping surface |
 
-Delegated subagent sessions are stored as siblings of their parent and name it in the first line of their own log, so sweep, restore, delete and purge walk the tree by reading the head of each sibling log (64 KiB, zstd decompressed on the fly) instead of trusting the framework's list.
+Delegated subagent sessions are stored as siblings of their parent and name it in the first line of their own log, so sweep, restore, delete and purge walk the tree by reading the head of each sibling log (64 KiB, zstd decompressed on the fly) instead of trusting the framework's list. A subagent started from another project lives in that project's directory, so a second pass consults a store-wide index of every Session's parent, built from the same 64 KiB heads, cached for a minute and dropped whenever a directory moves.
 
 ## Purge
 
@@ -29,7 +29,7 @@ Before the session goes away its stored log is turned into a Markdown brief: goa
 
 ## Settings
 
-Settings -> Session lifecycle holds the hand-off and cold-store directories, the sweep default, the command and user-ask options, the long-context warning threshold, and two lists (recent briefs, swept sessions with restore and purge buttons). The warning threshold is measured when the hand-off dialog opens: the Host estimates the stored transcript's tokens and the dialog says so once the session is past it. State lives in `<DSH_HOME>/session-lifecycle/`.
+Settings -> Session lifecycle holds the hand-off and cold-store directories, the sweep default, the command and user-ask options, the long-context warning threshold, and two lists (recent briefs, swept sessions with restore and purge buttons). Both lists have a search box and are paged eight rows at a time. The warning threshold is measured when the hand-off dialog opens: the Host estimates the stored transcript's tokens and the dialog says so once the session is past it. State lives in `<DSH_HOME>/session-lifecycle/`.
 
 ## Refusals
 

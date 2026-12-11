@@ -16,6 +16,9 @@ window.__ModuleLoader__.load({
     const STYLE_ID = 'dssd-styles'
     const ICON_KEY = 'session.delete'
 
+    /** Rows per page in the two settings lists. */
+    const PAGE_SIZE = 8
+
     const MESSAGES = {
       en: {
         menuHandoff: 'Hand off and sweep away…',
@@ -80,6 +83,13 @@ window.__ModuleLoader__.load({
         empty: 'Nothing here yet.',
         loadFailed: (vars) => 'Could not load settings: ' + vars.error,
         sweptBadge: 'swept',
+        search: 'Search',
+        searchPlaceholder: 'id, title or path…',
+        prevPage: 'Previous',
+        nextPage: 'Next',
+        pageInfo: (vars) => vars.page + ' / ' + vars.pages,
+        listCount: (vars) => vars.count + ' in total',
+        noMatch: 'Nothing matches that search.',
       },
       zh: {
         menuHandoff: '交接并收走…',
@@ -144,6 +154,13 @@ window.__ModuleLoader__.load({
         empty: '暂时还没有。',
         loadFailed: (vars) => '读取设置失败：' + vars.error,
         sweptBadge: '已收走',
+        search: '搜索',
+        searchPlaceholder: '会话 id、标题或路径…',
+        prevPage: '上一页',
+        nextPage: '下一页',
+        pageInfo: (vars) => vars.page + ' / ' + vars.pages,
+        listCount: (vars) => '共 ' + vars.count + ' 条',
+        noMatch: '没有匹配的条目。',
       },
     }
 
@@ -537,6 +554,10 @@ window.__ModuleLoader__.load({
       const [status, setStatus] = React.useState(null)
       const [busy, setBusy] = React.useState(false)
       const [purgeAsk, setPurgeAsk] = React.useState(null)
+      const [handoffQuery, setHandoffQuery] = React.useState('')
+      const [handoffPage, setHandoffPage] = React.useState(0)
+      const [archiveQuery, setArchiveQuery] = React.useState('')
+      const [archivePage, setArchivePage] = React.useState(0)
 
       const reload = React.useCallback(() => {
         Promise.all([get('/settings'), get('/handoffs'), get('/archive')])
@@ -611,6 +632,48 @@ window.__ModuleLoader__.load({
         return (bytes / (1024 * 1024)).toFixed(1) + ' MB'
       }
 
+      /** Newest first, optionally narrowed by a case-insensitive substring. */
+      const filterEntries = (entries, query, keys) => {
+        const ordered = entries.slice().reverse()
+        const needle = String(query ?? '').trim().toLowerCase()
+        if (needle.length === 0) return ordered
+        return ordered.filter((entry) => keys.some((key) => String(entry?.[key] ?? '').toLowerCase().includes(needle)))
+      }
+
+      /** One list with its own search box and pager. */
+      const renderList = (config) => {
+        const filtered = filterEntries(config.entries, config.query, config.keys)
+        const pages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE))
+        const at = Math.min(config.page, pages - 1)
+        const visible = filtered.slice(at * PAGE_SIZE, at * PAGE_SIZE + PAGE_SIZE)
+        return h(
+          'div',
+          { className: 'dssd-group' },
+          h('div', { className: 'dssd-group-title' }, config.title),
+          config.entries.length === 0
+            ? h('div', { className: 'dssd-hint' }, config.empty)
+            : h(
+              React.Fragment,
+              null,
+              h(TextField, {
+                label: t('search'),
+                placeholder: t('searchPlaceholder'),
+                value: config.query,
+                onChange: (value) => { config.setQuery(value); config.setPage(0) },
+              }),
+              visible.length === 0
+                ? h('div', { className: 'dssd-hint' }, t('noMatch'))
+                : h('div', { className: 'dssd-list' }, visible.map(config.render)),
+              pages > 1
+                ? h('div', { className: 'dssd-actions' },
+                  h(Button, { variant: 'outline', disabled: at <= 0, onClick: () => config.setPage(at - 1) }, t('prevPage')),
+                  h('span', { className: 'dssd-hint' }, t('pageInfo', { page: at + 1, pages })),
+                  h(Button, { variant: 'outline', disabled: at >= pages - 1, onClick: () => config.setPage(at + 1) }, t('nextPage')))
+                : h('div', { className: 'dssd-hint' }, t('listCount', { count: filtered.length })),
+            ),
+        )
+      }
+
       return h(
         'div',
         { className: 'dssd-section' },
@@ -678,52 +741,62 @@ window.__ModuleLoader__.load({
               : null),
         ),
 
-        h('div', { className: 'dssd-group' },
-          h('div', { className: 'dssd-group-title' }, t('recentHandoffs')),
-          handoffs.length === 0
-            ? h('div', { className: 'dssd-hint' }, t('empty'))
-            : h('div', { className: 'dssd-list' }, handoffs.slice().reverse().slice(0, 12).map((entry) => h(
-              'div',
-              { key: entry.sessionId + entry.createdAt, className: 'dssd-item' },
-              h('div', { className: 'dssd-item-main' },
-                h('div', null, entry.title || entry.sessionId),
-                h('div', { className: 'dssd-path' }, entry.docPath),
-                h('div', { className: 'dssd-hint' }, entry.createdAt)),
-              entry.swept ? h('span', { className: 'dssd-badge' }, t('sweptBadge')) : null,
-            ))),
-        ),
+        renderList({
+          title: t('recentHandoffs'),
+          entries: handoffs,
+          query: handoffQuery,
+          setQuery: setHandoffQuery,
+          page: handoffPage,
+          setPage: setHandoffPage,
+          keys: ['sessionId', 'title', 'docPath', 'createdAt'],
+          empty: t('empty'),
+          render: (entry) => h(
+            'div',
+            { key: entry.sessionId + entry.createdAt, className: 'dssd-item' },
+            h('div', { className: 'dssd-item-main' },
+              h('div', null, entry.title || entry.sessionId),
+              h('div', { className: 'dssd-path' }, entry.docPath),
+              h('div', { className: 'dssd-hint' }, entry.createdAt)),
+            entry.swept ? h('span', { className: 'dssd-badge' }, t('sweptBadge')) : null,
+          ),
+        }),
 
-        h('div', { className: 'dssd-group' },
-          h('div', { className: 'dssd-group-title' }, t('archivedSessions')),
-          archive.length === 0
-            ? h('div', { className: 'dssd-hint' }, t('empty'))
-            : h('div', { className: 'dssd-list' }, archive.slice().reverse().slice(0, 20).map((entry) => h(
-              'div',
-              { key: entry.sessionId + entry.sweptAt, className: 'dssd-item' },
-              h('div', { className: 'dssd-item-main' },
-                h('div', null, entry.sessionId),
-                h('div', { className: 'dssd-path' }, entry.archivePath),
-                h('div', { className: 'dssd-hint' }, entry.sweptAt + ' · ' + fmtSize(entry.bytes))),
-              h('div', { className: 'dssd-actions' },
-                h(Button, { variant: 'outline', disabled: busy, onClick: () => restore(entry.sessionId) },
-                  busy ? t('restoring') : t('restore')),
-                purgeAsk === entry.sessionId
-                  ? h(React.Fragment, null,
-                    h(Button, { variant: 'outline', disabled: busy, onClick: () => setPurgeAsk(null) }, t('cancel')),
-                    h(Button, {
-                      variant: 'outline',
-                      className: 'dssd-danger',
-                      disabled: busy,
-                      onClick: () => purge(entry.sessionId),
-                    }, t('purge')))
-                  : h(Button, {
+        renderList({
+          title: t('archivedSessions'),
+          entries: archive,
+          query: archiveQuery,
+          setQuery: setArchiveQuery,
+          page: archivePage,
+          setPage: setArchivePage,
+          keys: ['sessionId', 'archivePath', 'originalDir', 'sweptAt'],
+          empty: t('empty'),
+          render: (entry) => h(
+            'div',
+            { key: entry.sessionId + entry.sweptAt, className: 'dssd-item' },
+            h('div', { className: 'dssd-item-main' },
+              h('div', null, entry.sessionId),
+              h('div', { className: 'dssd-path' }, entry.archivePath),
+              h('div', { className: 'dssd-hint' }, entry.sweptAt + ' · ' + fmtSize(entry.bytes))),
+            h('div', { className: 'dssd-actions' },
+              h(Button, { variant: 'outline', disabled: busy, onClick: () => restore(entry.sessionId) },
+                busy ? t('restoring') : t('restore')),
+              purgeAsk === entry.sessionId
+                ? h(React.Fragment, null,
+                  h(Button, { variant: 'outline', disabled: busy, onClick: () => setPurgeAsk(null) }, t('cancel')),
+                  h(Button, {
                     variant: 'outline',
                     className: 'dssd-danger',
                     disabled: busy,
-                    onClick: () => setPurgeAsk(entry.sessionId),
-                  }, t('purge'))),
-            ))),
-        ),
+                    onClick: () => purge(entry.sessionId),
+                  }, t('purge')))
+                : h(Button, {
+                  variant: 'outline',
+                  className: 'dssd-danger',
+                  disabled: busy,
+                  onClick: () => setPurgeAsk(entry.sessionId),
+                }, t('purge'))),
+          ),
+        }),
       )
     }
 

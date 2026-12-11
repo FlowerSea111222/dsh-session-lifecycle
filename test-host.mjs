@@ -305,6 +305,44 @@ for (const [id] of family2) {
 }
 console.log('delete family:', familyDeleted.payload.data.children.join(', '))
 
+// a Session delegated to from another project directory follows its parent too
+const crossParentId = 'session-parent-3'
+const crossChildId = 'session-child-cross-1'
+const crossProject = path.join(root, '--E-other--')
+const crossParentDir = path.join(familyProject, crossParentId)
+const crossChildDir = path.join(crossProject, crossChildId)
+await fs.mkdir(crossParentDir, { recursive: true })
+await fs.mkdir(crossChildDir, { recursive: true })
+await fs.writeFile(
+  path.join(crossParentDir, 'session.v4.jsonl'),
+  JSON.stringify({ type: 'session', version: 4, seq: 1, time: Date.now(), id: crossParentId, cwd: 'D:/AI AGENT/dsh-workspace/test' }) + '\n',
+)
+await fs.writeFile(
+  path.join(crossChildDir, 'session.v4.jsonl'),
+  JSON.stringify({ type: 'session', version: 4, seq: 1, time: Date.now(), id: crossChildId, cwd: 'D:/somewhere/else', parentSession: crossParentId, origin: 'subagent' }) + '\n',
+)
+paths[crossParentId] = path.join(crossParentDir, 'session.v4.jsonl')
+paths[crossChildId] = path.join(crossChildDir, 'session.v4.jsonl')
+const crossSwept = await call('/sweep', { sessionId: crossParentId })
+if (crossSwept.status !== 200) throw new Error('sweeping a parent with a cross-project child must succeed: ' + JSON.stringify(crossSwept.payload))
+if (!crossSwept.payload.data.children.includes(crossChildId)) {
+  throw new Error('a Session delegated to from another project must follow its parent: ' + JSON.stringify(crossSwept.payload.data.children))
+}
+if (await fs.stat(crossChildDir).then(() => true, () => false)) throw new Error('the cross-project child must leave the store')
+const crossIndex = await call('/archive')
+const crossEntry = crossIndex.payload.data.entries.find((item) => item.sessionId === crossParentId)
+const crossRecord = (crossEntry?.children ?? []).find((child) => child.sessionId === crossChildId)
+if (crossRecord === undefined || crossRecord.originalDir !== crossChildDir) {
+  throw new Error('the archive must remember where the cross-project child came from: ' + JSON.stringify(crossRecord))
+}
+const crossBack = await call('/restore', { sessionId: crossParentId })
+if (crossBack.status !== 200) throw new Error('restoring the cross-project tree must succeed: ' + JSON.stringify(crossBack.payload))
+if (!(await fs.stat(crossChildDir).then(() => true, () => false))) throw new Error('restore must put the cross-project child back')
+await call('/sweep', { sessionId: crossParentId })
+const crossPurged = await call('/purge', { sessionId: crossParentId })
+if (crossPurged.payload.data.removed !== 2) throw new Error('purge must remove the cross-project child too: ' + JSON.stringify(crossPurged.payload.data))
+console.log('cross-project child:', crossChildId, 'swept, restored and purged with', crossParentId)
+
 // --- delete: permanent removal, idempotent second click ------------------
 const deleted = await call('/delete', { sessionId: plainId })
 console.log('delete:', deleted.status, JSON.stringify(deleted.payload.data ?? deleted.payload))

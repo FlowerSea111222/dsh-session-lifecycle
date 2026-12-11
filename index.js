@@ -190,12 +190,72 @@ async function firstSessionEvent(directory) {
   }
 }
 
+/** How long the store-wide head index stays fresh. */
+const HEAD_INDEX_TTL_MS = 60_000
+
+/** Cached parent -> children map over the whole Session store. */
+let headIndex = null
+
+/**
+ * Walk the whole Session store once and record who each Session names as parent.
+ *
+ * Reading one 64 KiB log head per stored Session is cheap (about 350 ms for the
+ * 1200 Sessions on this machine) but not free, so the map is cached for a minute
+ * and dropped whenever this plugin moves or removes a directory.
+ * @param storeRoot - the directory holding the "--<project>--" directories.
+ * @returns {root, builtAt, byParent} where byParent maps a Session id to its children.
+ */
+async function loadHeadIndex(storeRoot) {
+  const now = Date.now()
+  if (headIndex !== null && headIndex.root === storeRoot && now - headIndex.builtAt < HEAD_INDEX_TTL_MS) {
+    return headIndex
+  }
+  const byParent = new Map()
+  let projects = []
+  try {
+    projects = await fs.readdir(storeRoot, { withFileTypes: true })
+  } catch {
+    projects = []
+  }
+  for (const project of projects) {
+    if (!project.isDirectory() || !project.name.startsWith('--')) continue
+    const projectDir = path.join(storeRoot, project.name)
+    let sessions = []
+    try {
+      sessions = await fs.readdir(projectDir, { withFileTypes: true })
+    } catch {
+      continue
+    }
+    for (const entry of sessions) {
+      if (!entry.isDirectory() || entry.name.startsWith('.')) continue
+      const sessionDirectory = path.join(projectDir, entry.name)
+      const event = await firstSessionEvent(sessionDirectory)
+      const parent = event === undefined ? undefined : event.parentSession
+      if (typeof parent !== 'string' || parent.length === 0 || parent === entry.name) continue
+      const record = { sessionId: entry.name, directory: sessionDirectory }
+      const siblings = byParent.get(parent)
+      if (siblings === undefined) byParent.set(parent, [record])
+      else siblings.push(record)
+    }
+  }
+  headIndex = { root: storeRoot, builtAt: now, byParent }
+  return headIndex
+}
+
+/** Drop the cached head index after a directory moved or disappeared. */
+function invalidateHeadIndex() {
+  headIndex = null
+}
+
 /**
  * Every Session this one delegated to, directly or transitively.
  *
- * Delegated Sessions are stored as siblings of their parent in the same project
- * directory, and name the parent in their own first event. Sweeping or deleting
- * a parent without them leaves orphan directories no row points at any more.
+ * Delegated Sessions name their parent in their own first event. Almost all of
+ * them sit beside the parent in the same project directory, so that scan runs
+ * first and is enough for ~99% of the stored trees; the rest were started from a
+ * different project and live in a sibling project directory, which the
+ * store-wide head index finds in a second pass. Sweeping or deleting a parent
+ * without them leaves orphan directories no row points at any more.
  * @param directory - the parent Session directory.
  */
 async function collectDescendants(directory) {
@@ -205,15 +265,15 @@ async function collectDescendants(directory) {
   try {
     entries = await fs.readdir(projectDir, { withFileTypes: true })
   } catch {
-    return []
+    entries = []
   }
+  const known = new Set([rootId])
+  const found = new Map()
   const candidates = entries
     .filter((entry) => entry.isDirectory() && !entry.name.startsWith('.'))
     .map((entry) => entry.name)
     .filter((name) => name !== rootId)
     .slice(0, DESCENDANT_SCAN_LIMIT)
-  const known = new Set([rootId])
-  const found = new Map()
   for (let depth = 0; depth < DESCENDANT_MAX_DEPTH; depth += 1) {
     let grew = false
     for (const name of candidates) {
@@ -228,6 +288,36 @@ async function collectDescendants(directory) {
     }
     if (!grew) break
   }
+
+  // Second pass: Sessions delegated to from another project directory.
+  const storeRoot = path.dirname(projectDir)
+  if (found.size < DESCENDANT_SCAN_LIMIT && (await exists(storeRoot))) {
+    let index
+    try {
+      index = await loadHeadIndex(storeRoot)
+    } catch {
+      index = undefined
+    }
+    if (index !== undefined) {
+      let frontier = [...known]
+      for (let depth = 0; depth < DESCENDANT_MAX_DEPTH && frontier.length > 0; depth += 1) {
+        const next = []
+        for (const parentId of frontier) {
+          for (const record of index.byParent.get(parentId) ?? []) {
+            if (known.has(record.sessionId)) continue
+            if (!(await exists(record.directory))) continue
+            known.add(record.sessionId)
+            found.set(record.sessionId, record.directory)
+            next.push(record.sessionId)
+            if (found.size >= DESCENDANT_SCAN_LIMIT) break
+          }
+          if (found.size >= DESCENDANT_SCAN_LIMIT) break
+        }
+        frontier = next
+      }
+    }
+  }
+
   const list = []
   for (const [sessionId, childDirectory] of found) {
     list.push({ sessionId, directory: childDirectory, bytes: await directorySize(childDirectory) })
@@ -560,6 +650,7 @@ async function deleteSession(ctx, sessionId) {
   }
   await removeDirectory(info.directory)
   await forgetSession(ctx, sessionId)
+  invalidateHeadIndex()
   return { deleted: true, sessionId, path: info.directory, bytes: info.bytes, live: info.live, children }
 }
 
@@ -738,14 +829,23 @@ async function purgeSessionLocked(key) {
   return { purged: true, sessionId: entry.sessionId, removed, bytes }
 }
 
+/** Run one mutation, then drop the cached head index either way. */
+const withFreshHeadIndex = (run) => async () => {
+  try {
+    return await run()
+  } finally {
+    invalidateHeadIndex()
+  }
+}
+
 /** Sweep one Session, serialized against the other index mutators. */
-const sweepSession = (ctx, sessionId, options) => withIndexLock(() => sweepSessionLocked(ctx, sessionId, options))
+const sweepSession = (ctx, sessionId, options) => withIndexLock(withFreshHeadIndex(() => sweepSessionLocked(ctx, sessionId, options)))
 
 /** Move one swept Session back, serialized against the other index mutators. */
-const restoreSession = (key) => withIndexLock(() => restoreSessionLocked(key))
+const restoreSession = (key) => withIndexLock(withFreshHeadIndex(() => restoreSessionLocked(key)))
 
 /** Purge one cold copy, serialized against the other index mutators. */
-const purgeSession = (key) => withIndexLock(() => purgeSessionLocked(key))
+const purgeSession = (key) => withIndexLock(withFreshHeadIndex(() => purgeSessionLocked(key)))
 
 /**
  * Estimate how large one stored Session has grown.
@@ -973,5 +1073,6 @@ export {
   usageOf,
   collectDescendants,
   firstSessionEvent,
+  loadHeadIndex,
   dispatch,
 }

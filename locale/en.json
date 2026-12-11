@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "Session Lifecycle",
-    "description": "Adds hand-off, sweep and delete to the Session row menu: the stored transcript is turned into a deterministic hand-off brief, then the session directory is moved into a cold store or removed. The list is clean immediately, a swept session can be restored, and Settings can purge a cold copy for good. Delegated subagent sessions travel with their parent.",
+    "description": "Adds hand-off, sweep and delete to the Session row menu: the stored transcript is turned into a deterministic hand-off brief, then the session directory is moved into a cold store or removed. The list is clean immediately, a swept session can be restored, and Settings can purge a cold copy for good, and both lists can be searched and paged. Delegated subagent sessions travel with their parent, including those started from another project.",
     "detail": "docs/DETAIL.md"
   }
 }

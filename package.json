@@ -1,6 +1,6 @@
 {
   "name": "@local/dsh-session-lifecycle",
-  "version": "1.3.0",
+  "version": "1.4.0",
   "private": true,
   "description": "Session lifecycle for DSH: hand off and cold-store a Session, restore it again, or delete it permanently.",
   "license": "MIT",

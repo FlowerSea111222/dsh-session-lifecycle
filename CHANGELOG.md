@@ -1,3 +1,22 @@
+## 1.4.0 — 2026-12-12
+
+Delegated sessions are found across the whole store, and the two settings lists
+became usable with more than a screenful of entries.
+
+- Cross-project delegated sessions follow their parent now. About 1% of the
+  stored subagent sessions were started from a different project directory and
+  live there, so the sibling scan alone left them behind. A second pass reads a
+  store-wide "who named whom" index built from the same 64 KiB log heads (about
+  350 ms for 1200 Sessions on this machine), cached for a minute and dropped
+  whenever this plugin moves or removes a directory, so the tree is complete
+  without paying that cost on every action.
+- Both settings lists gained a search box (id, title, path or date, case
+  insensitive) and eight-row paging, replacing the hard-coded 12 and 20 row caps.
+  The count is shown when everything fits on one page.
+- Offline suite covers a session delegated to from another project: sweep carries
+  it, the archive remembers where it came from, restore puts it back and purge
+  removes it with the parent.
+
 ## 1.3.0 — 2026-12-12
 
 Sweeps and deletes now carry the subagent sessions a session delegated to, and the
