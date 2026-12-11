@@ -409,12 +409,13 @@ if (!Array.isArray(clientModule.inject) || !clientModule.inject.includes('contex
   throw new Error('the client half must declare the services it uses')
 }
 const surfaces = []
+const captured = []
 let menuRegistration = null
 let menuItems = null
 const clientCtx = {
   slots: {
     inject(name, register) { surfaces.push(name); return register() },
-    register(definition, component) { surfaces.push(definition.name + ':' + definition.id); return () => {} },
+    register(definition, component) { surfaces.push(definition.name + ':' + definition.id); captured.push({ definition, component }); return () => {} },
   },
   contextMenus: {
     register(definition) { menuRegistration = definition; menuItems = definition.resolve({ sessionId: 's1', displayTitle: 'T' }); return () => {} },
@@ -431,6 +432,15 @@ for (const wanted of ['shell.overlay:session-lifecycle.dialog', 'settings.sectio
   if (!surfaces.includes(wanted)) throw new Error('the client half did not register ' + wanted)
 }
 console.log('client module: ok (' + surfaces.join(', ') + ')')
+
+// the settings section must at least render one element tree without throwing
+const settingsEntry = captured.find((entry) => entry.definition.name === 'settings.section')
+if (settingsEntry === undefined || typeof settingsEntry.component !== 'function') {
+  throw new Error('the settings section registered no component')
+}
+const settingsTree = settingsEntry.component({})
+if (settingsTree === null || typeof settingsTree !== 'object') throw new Error('the settings section rendered nothing')
+console.log('settings render: ok')
 
 // every t('key') in the source must exist in both dictionaries
 const usedKeys = new Set()
