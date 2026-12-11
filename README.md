@@ -1,4 +1,4 @@
-# dsh-session-delete
+# dsh-session-lifecycle
 
 给 DeepSeek Harness（DSH）的会话行加一套「会话生命周期」动作：右键 → **交接并收走… / 只生成交接文档 / 永久删除**。
 
@@ -68,7 +68,7 @@ DSH 的会话列表只提供「归档」：归档只是把会话 id 写进 `work
 ## 仓库结构
 
 ```
-index.js            Host 半：/dsh-session-delete/api/{settings,archive,handoffs,delete,handoff,sweep,restore}
+index.js            Host 半：/dsh-session-lifecycle/api/{settings,archive,handoffs,delete,handoff,sweep,restore}
 handoff.js          会话日志 → 九段式交接文档（纯函数，可单测）
 client.js           Client 半：右键菜单 + 三选一对话框 + 设置页
 cordis.patch.yml    注册 bundle

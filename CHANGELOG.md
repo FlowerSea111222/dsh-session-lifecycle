@@ -1,3 +1,8 @@
+## 1.2.0
+
+- Renamed from `dsh-session-delete` to `dsh-session-lifecycle`; the package is `@local/dsh-session-lifecycle`, the plugin id is `dsh-session-lifecycle`, and the API prefix moved to `/dsh-session-lifecycle/api`.
+- Nothing else changed: the settings section id, the state directory (`<DSH_HOME>/session-lifecycle`), and the cold-store index keep working, so sessions swept by 1.1.0 stay restorable.
+
 # Changelog
 
 ## 1.1.0 — 2026-12-11
@@ -24,7 +29,7 @@ offers 交接并收走 / 只生成交接文档 / 永久删除.
   cold-store directory, the sweep-after-handoff default, the command and
   user-ask options, the warn threshold, and two lists (recent handoffs and swept
   sessions with a restore button). State lives in <DSH_HOME>/session-lifecycle/.
-- Host routes: GET/POST /dsh-session-delete/api/settings, GET /archive,
+- Host routes: GET/POST /dsh-session-lifecycle/api/settings, GET /archive,
   GET /handoffs, POST /delete, /handoff, /sweep, /restore.
 - Offline suite extended to cover the new routes, the zstd log path, the sweep
   and restore round trip, directory moves across volumes, and the Client's
@@ -44,9 +49,9 @@ offers 交接并收走 / 只生成交接文档 / 永久删除.
 
 - Host: fix deletes still failing after 1.0.4. Real root cause: the API gateway
   claims the whole `/api` HTTP namespace via `connection.rpc.intercept('/api', …)`,
-  so a plain HTTP route mounted at `/api/dsh-session-delete/delete` was consumed
+  so a plain HTTP route mounted at `/api/dsh-session-lifecycle/delete` was consumed
   by the RPC dispatcher and never reached `webServer`. The route now mounts
-  outside `/api` at `POST /dsh-session-delete/api/delete` and registers with
+  outside `/api` at `POST /dsh-session-lifecycle/api/delete` and registers with
   `kind: 'prefix'` (matching the working first-party routes, which also avoid
   the `/api` prefix). Client `DELETE_URL` updated to match.
 - Offline test unchanged in behaviour; all cases still pass with the new path.
@@ -60,7 +65,7 @@ offers 交接并收走 / 只生成交接文档 / 永久删除.
   current Host composes HTTP routes: `ctx.inject(['webServer', 'connection'], …)`
   plus `webServer.register({ kind: 'exact', path, handler })`, with the `connection`
   service's `requestRejection(req)` gating each request and a native
-  `(req, res)` handler answering `POST /api/dsh-session-delete/delete`.
+  `(req, res)` handler answering `POST /api/dsh-session-lifecycle/delete`.
 - Offline test updated to drive the native `(req, res)` handler through a
   `webServer.register` mock and the injected `connection.requestRejection` seam;
   all cases (200 / missing / 400 invalid id / 409 busy / retry / 409 locked) plus
@@ -104,7 +109,7 @@ offers 交接并收走 / 只生成交接文档 / 永久删除.
 - First release.
 - Session context menu item "Delete session…" (own trash icon, danger styling, placed before Archive).
 - Confirmation dialog built from the DSH primitives `Modal` and `Button`, so it follows the app appearance settings.
-- Host route `POST /api/dsh-session-delete/delete`, guarded by:
+- Host route `POST /api/dsh-session-lifecycle/delete`, guarded by:
   - session id format check,
   - `workspace/session-activity` waterfall (running agents, jobs, subagents, schedule),
   - on-disk layout check (file name, session directory name, `--<cwd>--` parent),

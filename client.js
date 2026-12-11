@@ -4,7 +4,7 @@
 // surface is built from the app's own primitives so it follows the current
 // appearance settings (theme, density, font size).
 window.__ModuleLoader__.load({
-  id: '@local/dsh-session-delete',
+  id: '@local/dsh-session-lifecycle',
   factory(require) {
     const React = require('react')
     const primitives = require('@deepseek-ai/dsh-client-ui-primitives')
@@ -12,7 +12,7 @@ window.__ModuleLoader__.load({
     const { Button, IconTrashOutlineRegular, Modal } = primitives
     const h = React.createElement
 
-    const API = '/dsh-session-delete/api'
+    const API = '/dsh-session-lifecycle/api'
     const STYLE_ID = 'dssd-styles'
     const ICON_KEY = 'session.delete'
 
@@ -720,7 +720,7 @@ window.__ModuleLoader__.load({
           ],
         }), 'session-lifecycle: session menu')
       } else {
-        console.warn('dsh-session-delete: the Session menu service is unavailable, the menu items were not added')
+        console.warn('dsh-session-lifecycle: the Session menu service is unavailable, the menu items were not added')
       }
 
       ctx.slots.inject('shell.overlay', () => ctx.slots.register({

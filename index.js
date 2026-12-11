@@ -18,7 +18,7 @@ import { parseTranscript, renderHandoff, summarize, titleOf } from './handoff.js
 export const inject = ['connection', 'webServer', 'sessionPersistence', 'workspaceRegistry']
 
 /** Route prefix owned by this plugin; the Client half posts here. */
-const API_PREFIX = '/dsh-session-delete/api'
+const API_PREFIX = '/dsh-session-lifecycle/api'
 
 /** Session ids are escaped to one path segment; reject anything else up front. */
 const SESSION_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,200}$/

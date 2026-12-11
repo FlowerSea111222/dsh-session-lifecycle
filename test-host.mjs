@@ -68,7 +68,7 @@ const plainDir = path.join(project, plainId)
 const zstdDir = path.join(project, zstdId)
 await fs.mkdir(plainDir, { recursive: true })
 await fs.mkdir(zstdDir, { recursive: true })
-await fs.writeFile(path.join(plainDir, 'session.v4.jsonl'), transcript('D:/AI AGENT/dsh-workspace/test', '请修复删除失效问题', 'D:/AI AGENT/dsh-workspace/test/dsh-session-delete/index.js'), 'utf8')
+await fs.writeFile(path.join(plainDir, 'session.v4.jsonl'), transcript('D:/AI AGENT/dsh-workspace/test', '请修复删除失效问题', 'D:/AI AGENT/dsh-workspace/test/dsh-session-lifecycle/index.js'), 'utf8')
 
 if (typeof zlib.zstdCompressSync !== 'function') throw new Error('this Node build cannot write zstd test data')
 const packed = zlib.zstdCompressSync(Buffer.from(transcript('D:/AI AGENT/dsh-workspace/test', '把会话生命周期做成插件', 'D:/x/y.js'), 'utf8'))
@@ -170,7 +170,7 @@ if (kept.status !== 200) throw new Error('handoff must succeed: ' + JSON.stringi
 const doc = await reads(kept.payload.data.docPath)
 if (!doc.includes('## 1. 任务目标')) throw new Error('handoff must carry the goals section')
 if (!doc.includes('请修复删除失效问题')) throw new Error('handoff must quote the user ask')
-if (!doc.includes('dsh-session-delete/index.js')) throw new Error('handoff must list the touched file')
+if (!doc.includes('dsh-session-lifecycle/index.js')) throw new Error('handoff must list the touched file')
 if (!doc.includes('node --check index.js')) throw new Error('handoff must list the commands')
 if (!doc.includes('expected a semicolon')) throw new Error('handoff must surface the problem line')
 if (!(await fs.stat(plainDir).then(() => true, () => false))) throw new Error('sweep:false must keep the session')
@@ -403,7 +403,7 @@ new Function('window', 'document', 'console', 'setTimeout', 'clearTimeout', clie
 )
 if (loads.length !== 1) throw new Error('client must register exactly one module, saw ' + loads.length)
 const moduleDefinition = loads[0]
-if (moduleDefinition.id !== '@local/dsh-session-delete') throw new Error('unexpected module id ' + moduleDefinition.id)
+if (moduleDefinition.id !== '@local/dsh-session-lifecycle') throw new Error('unexpected module id ' + moduleDefinition.id)
 const clientModule = moduleDefinition.factory(fakeRequire)
 if (!Array.isArray(clientModule.inject) || !clientModule.inject.includes('contextMenus')) {
   throw new Error('the client half must declare the services it uses')

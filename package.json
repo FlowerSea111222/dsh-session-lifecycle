@@ -1,8 +1,8 @@
 {
-  "name": "@local/dsh-session-delete",
-  "version": "1.1.0",
+  "name": "@local/dsh-session-lifecycle",
+  "version": "1.2.0",
   "private": true,
-  "description": "Delete a stored Session permanently instead of only archiving it.",
+  "description": "Session lifecycle for DSH: hand off and cold-store a Session, restore it again, or delete it permanently.",
   "license": "MIT",
   "author": {
     "name": "T2h",
@@ -10,15 +10,18 @@
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/FlowerSea111222/dsh-session-delete.git"
+    "url": "git+https://github.com/FlowerSea111222/dsh-session-lifecycle.git"
   },
-  "homepage": "https://github.com/FlowerSea111222/dsh-session-delete#readme",
+  "homepage": "https://github.com/FlowerSea111222/dsh-session-lifecycle#readme",
   "type": "module",
   "keywords": [
     "dsh",
     "deepseek-harness",
     "plugin",
     "session",
+    "handoff",
+    "lifecycle",
+    "archive",
     "delete"
   ],
   "exports": {
