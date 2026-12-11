@@ -71,6 +71,10 @@ window.__ModuleLoader__.load({
         recentHandoffs: 'Recent handoff documents',
         archivedSessions: 'Swept sessions',
         restore: 'Restore',
+        purge: 'Delete for good',
+        purgeDone: 'The cold copy is gone. The handoff document stays.',
+        usage: 'About {tokens} tokens in this session (warn at {threshold}).',
+        usageOver: 'Past the handoff threshold: hand off, then keep going in a fresh session.',
         restoring: 'Restoring…',
         restoreDone: 'Restored. Restart DSH or refresh the session list to see it again.',
         empty: 'Nothing here yet.',
@@ -131,6 +135,10 @@ window.__ModuleLoader__.load({
         recentHandoffs: '最近的交接文档',
         archivedSessions: '已收走的会话',
         restore: '恢复',
+        purge: '彻底删除',
+        purgeDone: '冷存储已删除，交接文档仍保留。',
+        usage: '这个会话约 {tokens} tokens（阈值 {threshold}）。',
+        usageOver: '已超过交接阈值：先交接，再开新会话继续。',
         restoring: '正在恢复…',
         restoreDone: '已恢复。重启 DSH 或刷新会话列表即可看到。',
         empty: '暂时还没有。',
@@ -212,6 +220,14 @@ window.__ModuleLoader__.load({
       const payload = await response.json().catch(() => null)
       if (payload && payload.ok === true) return payload.data
       throw toError(payload, response.status)
+    }
+
+    /** Render a token count the way a person reads it: 12K, 1.2M. */
+    function formatTokens(value) {
+      if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) return '0'
+      if (value < 1000) return String(Math.round(value))
+      if (value < 1000000) return Math.round(value / 1000) + 'K'
+      return (value / 1000000).toFixed(1) + 'M'
     }
 
     /** The message for one failure, preferring the code over the raw text. */
@@ -339,6 +355,18 @@ window.__ModuleLoader__.load({
         request.view === 'open' ? t('current') : request.view === 'unknown' ? t('unknown') : null,
       )
       const [result, setResult] = React.useState(null)
+      const [usage, setUsage] = React.useState(null)
+
+      // The size warning is read once per dialog: the Host measures the stored
+      // transcript, and the threshold plus the autoWarn switch decide whether it
+      // is shown at all.
+      React.useEffect(() => {
+        let alive = true
+        get('/usage?sessionId=' + encodeURIComponent(request.sessionId))
+          .then((data) => { if (alive) setUsage(data) })
+          .catch(() => {})
+        return () => { alive = false }
+      }, [request.sessionId])
 
       const close = () => {
         if (busy) return
@@ -407,6 +435,11 @@ window.__ModuleLoader__.load({
         : h(
           React.Fragment,
           null,
+          usage !== null && usage.over === true
+            ? h('div', { className: usage.warn === true ? 'dssd-error' : 'dssd-hint', role: 'status' },
+              t('usage', { tokens: formatTokens(usage.tokens), threshold: formatTokens(usage.threshold) }),
+              usage.warn === true ? h('div', null, t('usageOver')) : null)
+            : null,
           h('div', { className: 'dssd-modes' }, modes.map((option) => h(
             'label',
             { key: option.id, className: 'dssd-mode' },
@@ -503,6 +536,7 @@ window.__ModuleLoader__.load({
       const [archive, setArchive] = React.useState([])
       const [status, setStatus] = React.useState(null)
       const [busy, setBusy] = React.useState(false)
+      const [purgeAsk, setPurgeAsk] = React.useState(null)
 
       const reload = React.useCallback(() => {
         Promise.all([get('/settings'), get('/handoffs'), get('/archive')])
@@ -536,6 +570,22 @@ window.__ModuleLoader__.load({
           .catch((reason) => {
             setBusy(false)
             setStatus({ kind: 'error', text: t('saveFailed', { error: reason.message }) })
+          })
+      }
+
+      const purge = (sessionId) => {
+        setBusy(true)
+        setStatus(null)
+        post('/purge', { sessionId })
+          .then(() => {
+            setBusy(false)
+            setPurgeAsk(null)
+            setStatus({ kind: 'ok', text: t('purgeDone') })
+            reload()
+          })
+          .catch((reason) => {
+            setBusy(false)
+            setStatus({ kind: 'error', text: describe(reason) })
           })
       }
 
@@ -654,8 +704,24 @@ window.__ModuleLoader__.load({
                 h('div', null, entry.sessionId),
                 h('div', { className: 'dssd-path' }, entry.archivePath),
                 h('div', { className: 'dssd-hint' }, entry.sweptAt + ' · ' + fmtSize(entry.bytes))),
-              h(Button, { variant: 'outline', disabled: busy, onClick: () => restore(entry.sessionId) },
-                busy ? t('restoring') : t('restore')),
+              h('div', { className: 'dssd-actions' },
+                h(Button, { variant: 'outline', disabled: busy, onClick: () => restore(entry.sessionId) },
+                  busy ? t('restoring') : t('restore')),
+                purgeAsk === entry.sessionId
+                  ? h(React.Fragment, null,
+                    h(Button, { variant: 'outline', disabled: busy, onClick: () => setPurgeAsk(null) }, t('cancel')),
+                    h(Button, {
+                      variant: 'outline',
+                      className: 'dssd-danger',
+                      disabled: busy,
+                      onClick: () => purge(entry.sessionId),
+                    }, t('purge')))
+                  : h(Button, {
+                    variant: 'outline',
+                    className: 'dssd-danger',
+                    disabled: busy,
+                    onClick: () => setPurgeAsk(entry.sessionId),
+                  }, t('purge'))),
             ))),
         ),
       )

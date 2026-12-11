@@ -111,6 +111,147 @@ async function exists(target) {
   })
 }
 
+/** How many sibling Session directories one descendant scan opens before giving up. */
+const DESCENDANT_SCAN_LIMIT = 400
+
+/** How deep delegated Sessions are followed; a subagent may delegate again. */
+const DESCENDANT_MAX_DEPTH = 4
+
+/** Bytes taken from the head of a log when only its first line is needed. */
+const LOG_HEAD_BYTES = 65536
+
+/** The stored log file inside one Session directory, if it has one. */
+async function logFileOf(directory) {
+  let names
+  try {
+    names = await fs.readdir(directory)
+  } catch {
+    return undefined
+  }
+  const match = names.find((name) => LOG_FILE.test(name))
+  return match === undefined ? undefined : path.join(directory, match)
+}
+
+/**
+ * The first event of one stored Session log.
+ *
+ * Only the head of the file is read. A Session log is append-only, so the
+ * `session` event carrying parentSession and origin is always the first line;
+ * inflating a whole multi-megabyte log just to learn a parent id would make
+ * sweeping a project with a few hundred Sessions unusably slow. The zstd stream
+ * is cut off mid-frame on purpose, and whatever has already been decoded is kept.
+ * @param directory - one Session directory.
+ * @returns the parsed first event, or undefined when the log is absent or unreadable.
+ */
+async function firstSessionEvent(directory) {
+  const file = await logFileOf(directory)
+  if (file === undefined) return undefined
+  let chunk
+  try {
+    const handle = await fs.open(file, 'r')
+    try {
+      const buffer = Buffer.alloc(LOG_HEAD_BYTES)
+      const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0)
+      chunk = buffer.subarray(0, bytesRead)
+    } finally {
+      await handle.close()
+    }
+  } catch {
+    return undefined
+  }
+  const line = await new Promise((resolve) => {
+    if (!file.endsWith('.zstd')) {
+      resolve(chunk.toString('utf8').split('\n')[0])
+      return
+    }
+    const stream = zlib.createZstdDecompress()
+    let text = ''
+    let settled = false
+    const finish = (value) => {
+      if (settled) return
+      settled = true
+      stream.destroy()
+      resolve(value)
+    }
+    stream.on('data', (data) => {
+      text += data.toString('utf8')
+      const end = text.indexOf('\n')
+      if (end >= 0) finish(text.slice(0, end))
+    })
+    stream.on('error', () => finish(text.split('\n')[0] ?? ''))
+    stream.on('end', () => finish(text.split('\n')[0] ?? ''))
+    stream.end(chunk)
+  })
+  try {
+    const event = JSON.parse(line)
+    return event !== null && typeof event === 'object' ? event : undefined
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * Every Session this one delegated to, directly or transitively.
+ *
+ * Delegated Sessions are stored as siblings of their parent in the same project
+ * directory, and name the parent in their own first event. Sweeping or deleting
+ * a parent without them leaves orphan directories no row points at any more.
+ * @param directory - the parent Session directory.
+ */
+async function collectDescendants(directory) {
+  const projectDir = path.dirname(directory)
+  const rootId = path.basename(directory)
+  let entries
+  try {
+    entries = await fs.readdir(projectDir, { withFileTypes: true })
+  } catch {
+    return []
+  }
+  const candidates = entries
+    .filter((entry) => entry.isDirectory() && !entry.name.startsWith('.'))
+    .map((entry) => entry.name)
+    .filter((name) => name !== rootId)
+    .slice(0, DESCENDANT_SCAN_LIMIT)
+  const known = new Set([rootId])
+  const found = new Map()
+  for (let depth = 0; depth < DESCENDANT_MAX_DEPTH; depth += 1) {
+    let grew = false
+    for (const name of candidates) {
+      if (known.has(name)) continue
+      const childDirectory = path.join(projectDir, name)
+      const event = await firstSessionEvent(childDirectory)
+      const parent = event === undefined ? undefined : event.parentSession
+      if (typeof parent !== 'string' || !known.has(parent)) continue
+      found.set(name, childDirectory)
+      known.add(name)
+      grew = true
+    }
+    if (!grew) break
+  }
+  const list = []
+  for (const [sessionId, childDirectory] of found) {
+    list.push({ sessionId, directory: childDirectory, bytes: await directorySize(childDirectory) })
+  }
+  return list
+}
+
+/** CJK and full-width characters, which cost about one token each. */
+const CJK = /[\u3000-\u30ff\u4e00-\u9fff\uff00-\uffef]/g
+
+/**
+ * Rough provider tokens in one transcript.
+ *
+ * The stored log records no usage counter, so the size is estimated from the
+ * text: a CJK character is about one token, everything else about a quarter.
+ * Good enough to warn at tens of thousands of tokens, and never presented as an
+ * exact number.
+ * @param text - transcript text.
+ */
+export function estimateTokens(text) {
+  const cjk = (text.match(CJK) ?? []).length
+  return Math.round(cjk + (text.length - cjk) / 4)
+}
+
 /**
  * Windows reports a directory that a scanner or indexer still holds with one of
  * these codes; the hold clears on its own, so a bounded backoff fits better than
@@ -226,6 +367,23 @@ async function readJsonFile(file, fallback) {
   } catch {
     return fallback
   }
+}
+
+/** Serializes the actions that mutate the archive index. */
+let indexQueue = Promise.resolve()
+
+/**
+ * Run one index-mutating action after the previous one finished.
+ *
+ * Two windows (or a double click) would otherwise read the index, both write,
+ * and one of them would silently win; the directory moves are serialized too, so
+ * a sweep and a restore cannot interleave on the same tree.
+ * @param run - the action to run.
+ */
+function withIndexLock(run) {
+  const next = indexQueue.then(run, run)
+  indexQueue = next.then(() => undefined, () => undefined)
+  return next
 }
 
 /** Write one JSON file atomically enough for a single-process writer. */
@@ -393,9 +551,16 @@ async function deleteSession(ctx, sessionId) {
     await forgetSession(ctx, sessionId)
     return { deleted: false, reason: 'missing', sessionId, path: info.directory, live: info.live }
   }
+  const descendants = await collectDescendants(info.directory)
+  const children = []
+  for (const child of descendants) {
+    await removeDirectory(child.directory)
+    await forgetSession(ctx, child.sessionId)
+    children.push(child.sessionId)
+  }
   await removeDirectory(info.directory)
   await forgetSession(ctx, sessionId)
-  return { deleted: true, sessionId, path: info.directory, bytes: info.bytes, live: info.live }
+  return { deleted: true, sessionId, path: info.directory, bytes: info.bytes, live: info.live, children }
 }
 
 /**
@@ -408,7 +573,7 @@ async function deleteSession(ctx, sessionId) {
  * @param sessionId - the Session to sweep.
  * @param options - settings and handoffPath to record in the index.
  */
-async function sweepSession(ctx, sessionId, options = {}) {
+async function sweepSessionLocked(ctx, sessionId, options = {}) {
   const settings = options.settings ?? await loadSettings()
   const info = await inspectSession(ctx, sessionId)
   if (!info.materialized) {
@@ -421,10 +586,40 @@ async function sweepSession(ctx, sessionId, options = {}) {
     return { swept: false, reason: 'missing', sessionId }
   }
 
-  let target = path.join(archiveRoot(settings), sessionId)
-  if (await exists(target)) target = target + '-' + String(Date.now())
+  const archive = archiveRoot(settings)
+  const takePath = async (id) => {
+    let wanted = path.join(archive, id)
+    if (await exists(wanted)) wanted = wanted + '-' + String(Date.now())
+    return wanted
+  }
+
+  // Delegated Sessions are stored beside their parent, so they are collected
+  // before the parent moves and follow it into the archive.
+  const descendants = await collectDescendants(info.directory)
+
+  const target = await takePath(sessionId)
   await moveDirectory(info.directory, target)
   await forgetSession(ctx, sessionId)
+
+  const children = []
+  const problems = []
+  for (const child of descendants) {
+    try {
+      const childTarget = await takePath(child.sessionId)
+      await moveDirectory(child.directory, childTarget)
+      await forgetSession(ctx, child.sessionId)
+      children.push({
+        sessionId: child.sessionId,
+        originalDir: child.directory,
+        archivePath: childTarget,
+        bytes: child.bytes,
+      })
+    } catch (caught) {
+      // One stuck child must not strand the parent already in the archive: record
+      // it so the Client can say which directories stayed behind.
+      problems.push({ sessionId: child.sessionId, error: caught instanceof Error ? caught.message : String(caught) })
+    }
+  }
 
   const entries = await readJsonFile(archiveIndexFile(), [])
   const kept = Array.isArray(entries) ? entries.filter((entry) => entry?.sessionId !== sessionId) : []
@@ -434,11 +629,21 @@ async function sweepSession(ctx, sessionId, options = {}) {
     archivePath: target,
     logPath: info.logPath,
     bytes: info.bytes,
+    children,
+    problems,
     handoffPath: options.handoffPath ?? null,
     sweptAt: new Date().toISOString(),
   })
   await writeJsonFile(archiveIndexFile(), kept)
-  return { swept: true, sessionId, path: target, originalDir: info.directory, bytes: info.bytes }
+  return {
+    swept: true,
+    sessionId,
+    path: target,
+    originalDir: info.directory,
+    bytes: info.bytes,
+    children: children.map((child) => child.sessionId),
+    problems,
+  }
 }
 
 /**
@@ -446,7 +651,7 @@ async function sweepSession(ctx, sessionId, options = {}) {
  * @param key - a Session id or an archive path from the index.
  * @returns where it was restored to.
  */
-async function restoreSession(key) {
+async function restoreSessionLocked(key) {
   if (typeof key !== 'string' || key.trim().length === 0) {
     throw new RequestError(400, 'session/invalid-id', 'A Session id or archive path is required')
   }
@@ -462,9 +667,111 @@ async function restoreSession(key) {
   if (await exists(entry.originalDir)) {
     throw new RequestError(409, 'session/conflict', 'A Session already exists at ' + entry.originalDir)
   }
+  const children = Array.isArray(entry.children) ? entry.children : []
+  // Check every destination before moving anything, so a restore either puts the
+  // whole tree back or leaves the archive untouched.
+  for (const child of children) {
+    if (!(await exists(child.archivePath))) {
+      throw new RequestError(404, 'session/not-archived', 'The archived copy is gone: ' + child.archivePath)
+    }
+    if (await exists(child.originalDir)) {
+      throw new RequestError(409, 'session/conflict', 'A Session already exists at ' + child.originalDir)
+    }
+  }
+  for (const child of children) await moveDirectory(child.archivePath, child.originalDir)
   await moveDirectory(entry.archivePath, entry.originalDir)
   await writeJsonFile(archiveIndexFile(), list.filter((candidate) => candidate !== entry))
-  return { restored: true, sessionId: entry.sessionId, path: entry.originalDir }
+  return {
+    restored: true,
+    sessionId: entry.sessionId,
+    path: entry.originalDir,
+    children: children.map((child) => child.sessionId),
+  }
+}
+
+/**
+ * Remove one swept Session from the cold store for good.
+ *
+ * Sweeping is reversible; purging is the purge the archive was missing: the
+ * directories go, the index entry goes, the handoff document (if any) stays.
+ * Only paths this plugin recorded are removed, and each one must still look like
+ * an archived copy rather than a live Session directory.
+ * @param key - a Session id or an archive path from the index.
+ * @returns what was removed.
+ */
+async function purgeSessionLocked(key) {
+  if (typeof key !== 'string' || key.trim().length === 0) {
+    throw new RequestError(400, 'session/invalid-id', 'A Session id or archive path is required')
+  }
+  const entries = await readJsonFile(archiveIndexFile(), [])
+  const list = Array.isArray(entries) ? entries : []
+  const entry = list.find((candidate) => candidate?.sessionId === key || candidate?.archivePath === key)
+  if (entry === undefined) {
+    throw new RequestError(404, 'session/not-archived', 'No swept Session matches ' + key)
+  }
+  const targets = [{ sessionId: entry.sessionId, path: entry.archivePath }]
+  for (const child of Array.isArray(entry.children) ? entry.children : []) {
+    targets.push({ sessionId: child.sessionId, path: child.archivePath })
+  }
+  for (const item of targets) {
+    if (typeof item.path !== 'string' || item.path.length === 0) {
+      throw new RequestError(409, 'session/unexpected-layout', 'The archive index holds no path for this entry')
+    }
+    const base = path.basename(item.path)
+    if (base !== item.sessionId && !base.startsWith(item.sessionId + '-')) {
+      throw new RequestError(409, 'session/unexpected-layout', 'Refusing to purge an unexpected path: ' + item.path)
+    }
+    // An archived copy never sits inside a project directory of the store.
+    if (path.basename(path.dirname(item.path)).startsWith('--')) {
+      throw new RequestError(409, 'session/unexpected-layout', 'Refusing to purge a live Session directory: ' + item.path)
+    }
+  }
+  let removed = 0
+  let bytes = 0
+  for (const item of targets) {
+    if (!(await exists(item.path))) continue
+    bytes += await directorySize(item.path)
+    await removeDirectory(item.path)
+    removed += 1
+  }
+  await writeJsonFile(archiveIndexFile(), list.filter((candidate) => candidate !== entry))
+  return { purged: true, sessionId: entry.sessionId, removed, bytes }
+}
+
+/** Sweep one Session, serialized against the other index mutators. */
+const sweepSession = (ctx, sessionId, options) => withIndexLock(() => sweepSessionLocked(ctx, sessionId, options))
+
+/** Move one swept Session back, serialized against the other index mutators. */
+const restoreSession = (key) => withIndexLock(() => restoreSessionLocked(key))
+
+/** Purge one cold copy, serialized against the other index mutators. */
+const purgeSession = (key) => withIndexLock(() => purgeSessionLocked(key))
+
+/**
+ * Estimate how large one stored Session has grown.
+ *
+ * The log carries no usage counter, so the transcript is measured and the
+ * estimate compared with the autoWarn threshold. The Client shows the number in
+ * the handoff dialog; nothing polls in the background.
+ * @param ctx - Host context.
+ * @param sessionId - the Session to measure.
+ */
+async function usageOf(ctx, sessionId) {
+  const settings = await loadSettings()
+  const info = await inspectSession(ctx, sessionId, { allowBusy: true })
+  if (!info.present) {
+    throw new RequestError(404, 'session/not-materialized', 'That Session has no stored transcript to measure')
+  }
+  const tokens = estimateTokens(await readTranscript(info.logPath))
+  const over = tokens >= settings.autoWarnThreshold
+  return {
+    sessionId,
+    tokens,
+    threshold: settings.autoWarnThreshold,
+    over,
+    warn: settings.autoWarn === true && over,
+    bytes: info.bytes,
+  }
 }
 
 /**
@@ -559,7 +866,7 @@ async function handoffSession(ctx, body) {
  * @param method - HTTP method.
  * @param body - the parsed request body.
  */
-async function dispatch(ctx, action, method, body) {
+async function dispatch(ctx, action, method, body, query = {}) {
   if (action === '/settings') {
     if (method === 'GET') {
       const settings = await loadSettings()
@@ -583,9 +890,15 @@ async function dispatch(ctx, action, method, body) {
     return { entries: Array.isArray(entries) ? entries : [] }
   }
 
+  if (action === '/usage') {
+    if (method !== 'GET') throw new RequestError(405, 'request/method', 'GET only')
+    return usageOf(ctx, query.sessionId)
+  }
+
   if (method !== 'POST') throw new RequestError(405, 'request/method', 'POST only')
 
   if (action === '/delete') return deleteSession(ctx, body?.sessionId)
+  if (action === '/purge') return purgeSession(body?.sessionId ?? body?.archivePath)
   if (action === '/handoff') return handoffSession(ctx, body)
   if (action === '/sweep') {
     return sweepSession(ctx, body?.sessionId, {
@@ -617,11 +930,12 @@ export function apply(ctx) {
       res.end(rejection === 401 ? 'unauthorized' : 'forbidden')
       return
     }
-    const pathname = String(req.url ?? '').split('?')[0]
-    const action = pathname.startsWith(API_PREFIX) ? pathname.slice(API_PREFIX.length) || '/' : '/'
+    const url = new URL(String(req.url ?? '/'), 'http://dsh.local')
+    const action = url.pathname.startsWith(API_PREFIX) ? url.pathname.slice(API_PREFIX.length) || '/' : '/'
     try {
       const body = await readJsonBody(req)
-      sendJson(res, 200, { ok: true, data: await dispatch(ctx, action, req.method ?? 'GET', body) })
+      const query = Object.fromEntries(url.searchParams)
+      sendJson(res, 200, { ok: true, data: await dispatch(ctx, action, req.method ?? 'GET', body, query) })
     } catch (caught) {
       const status = caught instanceof RequestError ? caught.statusCode : 500
       sendJson(res, status, {
@@ -648,4 +962,16 @@ export function apply(ctx) {
   })
 }
 
-export { API_PREFIX, inspectSession, deleteSession, sweepSession, restoreSession, handoffSession, dispatch }
+export {
+  API_PREFIX,
+  inspectSession,
+  deleteSession,
+  sweepSession,
+  restoreSession,
+  purgeSession,
+  handoffSession,
+  usageOf,
+  collectDescendants,
+  firstSessionEvent,
+  dispatch,
+}

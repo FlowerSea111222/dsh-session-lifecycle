@@ -217,6 +217,94 @@ if (!(await fs.stat(zstdDir).then(() => true, () => false))) throw new Error('re
 const afterRestore = await call('/archive')
 if (afterRestore.payload.data.entries.length !== 0) throw new Error('restore must clear the index entry')
 
+// --- delegated Sessions travel with their parent -------------------------
+const familyProject = path.join(root, '--D-family--')
+const parentId = 'session-parent-1'
+const childId = 'session-child-1'
+const grandchildId = 'session-child-2'
+const family = [[parentId, undefined], [childId, parentId], [grandchildId, childId]]
+for (const [id, parent] of family) {
+  const dir = path.join(familyProject, id)
+  await fs.mkdir(dir, { recursive: true })
+  const head = {
+    type: 'session',
+    version: 4,
+    seq: 1,
+    time: Date.now(),
+    id,
+    cwd: 'D:/AI AGENT/dsh-workspace/test',
+    ...(parent === undefined ? { delegationDepth: 0 } : { parentSession: parent, origin: 'subagent', delegationDepth: 1 }),
+  }
+  const ask = { type: 'user/message', seq: 2, time: Date.now(), data: { content: [{ type: 'text', text: '把删除做成三选一' }] } }
+  await fs.writeFile(path.join(dir, 'session.v4.jsonl'), JSON.stringify(head) + '\n' + JSON.stringify(ask) + '\n')
+  paths[id] = path.join(dir, 'session.v4.jsonl')
+}
+
+// the warning threshold reads the stored transcript and honours both settings
+const usage = await call('/usage?sessionId=' + parentId, undefined, 'GET')
+if (usage.status !== 200 || usage.payload.data.tokens <= 0) throw new Error('usage must measure a stored session: ' + JSON.stringify(usage.payload))
+if (usage.payload.data.over !== false || usage.payload.data.warn !== false) throw new Error('a small session must stay under the threshold')
+console.log('usage:', JSON.stringify(usage.payload.data))
+
+const fat = '把会话做成插件并且把删除、收走、搬回三件事都做完整。'.repeat(260)
+await fs.writeFile(paths[parentId], JSON.stringify({ type: 'session', version: 4, seq: 1, time: Date.now(), id: parentId, cwd: 'D:/AI AGENT/dsh-workspace/test' }) + '\n' + JSON.stringify({ type: 'user/message', seq: 2, time: Date.now(), data: { content: [{ type: 'text', text: fat }] } }) + '\n')
+const hot = await call('/usage?sessionId=' + parentId, undefined, 'GET')
+if (hot.payload.data.over !== true) throw new Error('a fat session must cross the threshold: ' + JSON.stringify(hot.payload.data))
+if (hot.payload.data.warn !== false) throw new Error('warn off must stay quiet even over the threshold')
+await call('/settings', { autoWarn: true })
+const warned = await call('/usage?sessionId=' + parentId, undefined, 'GET')
+if (warned.payload.data.warn !== true) throw new Error('warn on must flag the fat session')
+await call('/settings', { autoWarn: false })
+console.log('usage over threshold:', hot.payload.data.tokens, 'warn:', warned.payload.data.warn)
+
+const familyOut = await call('/sweep', { sessionId: parentId })
+if (familyOut.status !== 200) throw new Error('sweep must succeed: ' + JSON.stringify(familyOut.payload))
+const sweptChildren = familyOut.payload.data.children
+if (!Array.isArray(sweptChildren) || sweptChildren.length !== 2) throw new Error('sweep must carry both delegated sessions: ' + JSON.stringify(sweptChildren))
+for (const [id] of family) {
+  if (await fs.stat(path.join(familyProject, id)).then(() => true, () => false)) throw new Error('a swept session must leave the store: ' + id)
+}
+const familyIndex = await call('/archive')
+const familyEntry = familyIndex.payload.data.entries.find((item) => item.sessionId === parentId)
+if (familyEntry === undefined || familyEntry.children.length !== 2) throw new Error('the archive entry must record the delegated sessions')
+console.log('sweep family:', sweptChildren.join(', '))
+
+const familyBack = await call('/restore', { sessionId: parentId })
+if (familyBack.status !== 200) throw new Error('restore must succeed: ' + JSON.stringify(familyBack.payload))
+for (const [id] of family) {
+  if (!(await fs.stat(path.join(familyProject, id)).then(() => true, () => false))) throw new Error('restore must put the delegated session back: ' + id)
+}
+console.log('restore family:', familyBack.payload.data.children.join(', '))
+
+await call('/sweep', { sessionId: parentId })
+const purged = await call('/purge', { sessionId: parentId })
+if (purged.status !== 200 || purged.payload.data.purged !== true) throw new Error('purge must succeed: ' + JSON.stringify(purged.payload))
+if (purged.payload.data.removed !== 3) throw new Error('purge must remove the parent and both children, removed ' + purged.payload.data.removed)
+for (const [id] of family) {
+  if (await fs.stat(path.join(familyProject, id)).then(() => true, () => false)) throw new Error('purging must leave no bytes: ' + id)
+}
+const emptyIndex = await call('/archive')
+if (emptyIndex.payload.data.entries.some((item) => item.sessionId === parentId)) throw new Error('purge must drop the index entry')
+const purgedAgain = await call('/purge', { sessionId: parentId })
+if (purgedAgain.status !== 404 || purgedAgain.payload.code !== 'session/not-archived') throw new Error('a second purge must answer 404')
+console.log('purge:', purged.payload.data.removed, 'directories,', purged.payload.data.bytes, 'bytes')
+
+// deleting a parent removes the delegated sessions with it
+const family2 = [[ 'session-parent-2', undefined ], [ 'session-child-3', 'session-parent-2' ]]
+for (const [id, parent] of family2) {
+  const dir = path.join(familyProject, id)
+  await fs.mkdir(dir, { recursive: true })
+  const head = { type: 'session', version: 4, seq: 1, time: Date.now(), id, cwd: 'D:/AI AGENT/dsh-workspace/test', ...(parent === undefined ? {} : { parentSession: parent, origin: 'subagent' }) }
+  await fs.writeFile(path.join(dir, 'session.v4.jsonl'), JSON.stringify(head) + '\n')
+  paths[id] = path.join(dir, 'session.v4.jsonl')
+}
+const familyDeleted = await call('/delete', { sessionId: 'session-parent-2' })
+if (familyDeleted.payload.data.children?.length !== 1) throw new Error('delete must report the delegated session it removed')
+for (const [id] of family2) {
+  if (await fs.stat(path.join(familyProject, id)).then(() => true, () => false)) throw new Error('deleting a parent must remove ' + id)
+}
+console.log('delete family:', familyDeleted.payload.data.children.join(', '))
+
 // --- delete: permanent removal, idempotent second click ------------------
 const deleted = await call('/delete', { sessionId: plainId })
 console.log('delete:', deleted.status, JSON.stringify(deleted.payload.data ?? deleted.payload))

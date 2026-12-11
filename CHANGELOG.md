@@ -1,3 +1,30 @@
+## 1.3.0 — 2026-12-12
+
+Sweeps and deletes now carry the subagent sessions a session delegated to, and the
+cold store finally has a way out.
+
+- Delegated sessions follow their parent. A subagent session is stored as a
+  sibling of its parent and names it in the first line of its own log, so sweep,
+  restore, delete and purge collect the whole tree instead of leaving orphan
+  directories behind. The head of each log is read (64 KiB, zstd stream cut off
+  on purpose), which keeps the scan cheap: scanning one project's sessions takes
+  milliseconds rather than inflating every multi-megabyte log.
+- Purge for the cold store. Settings -> Session lifecycle now offers 彻底删除 on
+  a swept session: the archived directories (and any delegated sessions swept
+  with them) are removed for good, the index entry is dropped, and the hand-off
+  document stays. The button asks for a second click, and every path is checked
+  to still look like an archived copy rather than a live session directory.
+- autoWarn is no longer an empty setting. GET /dsh-session-lifecycle/api/usage
+  estimates the stored transcript's token count (CJK about one token per
+  character, everything else about a quarter) and compares it with
+  autoWarnThreshold; the hand-off dialog shows the number when the session is
+  past the threshold, and renders it as a warning when autoWarn is on. Nothing
+  polls in the background: the dialog measures when it opens.
+- The archive index is mutated behind an in-process queue, so a double click or
+  two windows cannot drop an entry by both writing a stale list.
+- Offline suite covers the delegated-session sweep/restore/delete/purge paths and
+  the usage route with both threshold and switch on and off.
+
 ## 1.2.0
 
 - Renamed from `dsh-session-delete` to `dsh-session-lifecycle`; the package is `@local/dsh-session-lifecycle`, the plugin id is `dsh-session-lifecycle`, and the API prefix moved to `/dsh-session-lifecycle/api`.
